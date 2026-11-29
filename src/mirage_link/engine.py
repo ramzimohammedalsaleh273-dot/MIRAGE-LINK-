@@ -408,7 +408,7 @@ class Engine:
             or not any(address in network for network in _WIFI_ENDPOINT_NETWORKS)
         ):
             raise MirageError("عنوان IP المكتشف ليس ضمن نطاقات الشبكات المحلية المسموح بها.")
-        if not port.isdigit() or not 1 <= int(port) <= 65535:
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
             raise MirageError("رقم المنفذ المكتشف غير صالح.")
 
     def stream(self, serial: str | None = None, codec: str = "h264",
