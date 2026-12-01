@@ -219,6 +219,11 @@ class MirageWindow:
             services, devices, errors = self._refresh_wireless_devices()
             if devices:
                 self.status.set(f"تم اكتشاف {len(devices)} هاتف عبر Wi-Fi. اختر الهاتف ثم اضغط «عرض عبر Wi-Fi».")
+            elif len(services["pairing"]) > 1:
+                self.status.set(
+                    "اكتُشفت عدة نوافذ اقتران. أغلق نافذة الاقتران على الهواتف الأخرى "
+                    "واترك الهاتف المطلوب فقط، ثم أعد الاكتشاف."
+                )
             elif services["pairing"]:
                 self.status.set("الهاتف جاهز للاقتران الأول. اضغط «عرض عبر Wi-Fi» لإدخال رمز الهاتف.")
             elif errors and any("أكثر من خدمة اتصال" in error for error in errors):
@@ -315,6 +320,13 @@ class MirageWindow:
             return
         try:
             services, devices, errors = self._refresh_wireless_devices()
+            if not devices and len(services["pairing"]) > 1:
+                messagebox.showwarning(
+                    "عدة هواتف تطلب الاقتران",
+                    "اكتُشفت عدة نوافذ اقتران. أغلق نوافذ الاقتران على الهواتف الأخرى، "
+                    "واترك نافذة الهاتف المطلوب فقط ثم اضغط «اكتشاف الهاتف»."
+                )
+                return
             if not devices and services["pairing"]:
                 code = simpledialog.askstring(
                     "رمز الاقتران",

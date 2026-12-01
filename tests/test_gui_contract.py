@@ -34,6 +34,7 @@ def test_manual_wifi_fallback_is_explicit_and_uses_safe_engine_path():
     assert "askyesnocancel" in source
     assert "wifi_connect_manual" in source
     assert "لن يُستخدم USB" in source
+    assert "عدة هواتف تطلب الاقتران" in source
 
 
 def test_wifi_discovery_status_uses_neutral_wording_for_empty_results():

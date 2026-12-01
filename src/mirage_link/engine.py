@@ -141,6 +141,13 @@ class Engine:
         return self.command(["connect", endpoint], timeout=30)
 
     @staticmethod
+    def _endpoint_host(endpoint: str) -> str | None:
+        """Return the IPv4 host part of an ADB endpoint or serial."""
+        if not isinstance(endpoint, str) or endpoint.count(":") != 1:
+            return None
+        return endpoint.rsplit(":", 1)[0]
+
+    @staticmethod
     def is_wireless_device(device: Device) -> bool:
         """Recognize validated IP:port serials and ADB's mDNS TLS service serials."""
         serial = device.serial.lower()
@@ -189,7 +196,8 @@ class Engine:
                 ) from retry_error
 
     def wifi_discover(
-        self, *, diagnose_empty: bool = True, diagnose_failure: bool = True
+        self, *, diagnose_empty: bool = True, diagnose_failure: bool = True,
+        expected_host: str | None = None,
     ) -> tuple[dict[str, list[str]], list[Device], list[str]]:
         """Discover and connect Android wireless-debugging devices without USB."""
         errors: list[str] = []
@@ -244,9 +252,44 @@ class Engine:
                         errors.append(
                             "لم يُعلن mDNS أي خدمة Android، كما لم يُرجع فحص المكوّن المحلي معلومات."
                         )
-        if len(services["connect"]) == 1:
-            # Connect automatically only when discovery identifies one target.
-            # Never initiate sessions with every paired phone on a shared LAN.
+        pairing_services = services["pairing"]
+        ambiguous_pairing = expected_host is None and len(pairing_services) > 1
+        target_host = expected_host
+        if target_host is None and len(pairing_services) == 1:
+            target_host = self._endpoint_host(pairing_services[0])
+
+        if ambiguous_pairing:
+            errors.append(
+                "اكتُشفت أكثر من خدمة اقتران على الشبكة؛ لم يُنشأ اتصال تلقائي "
+                "ولم تُعرض أجهزة أخرى حتى لا يُختار هاتف غير مقصود. "
+                "أغلق نوافذ الاقتران على الهواتف الأخرى ثم أعد الاكتشاف."
+            )
+        elif target_host is not None:
+            # A visible pairing window identifies the intended phone. Keep
+            # discovery pinned to that IP so another paired phone cannot be
+            # connected just because it is the only connect service advertised.
+            matching_connect = [
+                endpoint for endpoint in services["connect"]
+                if self._endpoint_host(endpoint) == target_host
+            ]
+            if len(matching_connect) == 1:
+                try:
+                    self._connect_discovered_endpoint(matching_connect[0])
+                except MirageError as exc:
+                    errors.append(str(exc))
+            elif len(matching_connect) > 1:
+                errors.append(
+                    "اكتُشفت أكثر من خدمة اتصال على عنوان الهاتف المستهدف؛ "
+                    "لم ينفذ اتصال تلقائي لتجنب اختيار منفذ غير مقصود."
+                )
+            elif services["connect"]:
+                errors.append(
+                    "ظهرت خدمة الاقتران وخدمة الاتصال على عنواني IP مختلفين. "
+                    "لم يتصل MIRAGE LINK بالهاتف الآخر تلقائياً."
+                )
+        elif len(services["connect"]) == 1:
+            # With no active pairing target, a single advertised connect
+            # service is an unambiguous wireless target.
             try:
                 self._connect_discovered_endpoint(services["connect"][0])
             except MirageError as exc:
@@ -262,6 +305,13 @@ class Engine:
             device for device in self.devices()
             if device.state == "device" and self.is_wireless_device(device)
         ]
+        if ambiguous_pairing:
+            devices = []
+        elif target_host is not None:
+            devices = [
+                device for device in devices
+                if self._endpoint_host(device.serial) == target_host
+            ]
         return services, devices, errors
 
     def wifi_connect_manual(
@@ -323,9 +373,15 @@ class Engine:
             raise MirageError("فاصل المحاولات يجب أن يكون بين 0 و5 ثوانٍ.")
 
         services, devices, errors = self.wifi_discover()
-        if devices:
-            return devices
+        if len(services["pairing"]) > 1:
+            raise MirageError(
+                "اكتُشفت أكثر من خدمة اقتران على الشبكة. حفاظاً على أمان رمز Android، "
+                "لم يُرسل الرمز لأي جهاز. أغلق نافذة الإقران على الأجهزة الأخرى، "
+                "واترك نافذة الهاتف المطلوب مفتوحة، ثم أعد المحاولة."
+            )
         if not services["pairing"]:
+            if devices:
+                return devices
             message = (
                 "لم تظهر خدمة الاقتران. فعّل «تصحيح أخطاء USB اللاسلكي» "
                 "وافتح «الإقران باستخدام رمز» على الهاتف، ثم أعد المحاولة."
@@ -338,15 +394,13 @@ class Engine:
                     message += f"\nتفاصيل اكتشاف mDNS: {detail[:300]}"
             raise MirageError(message)
 
-        if len(services["pairing"]) > 1:
-            raise MirageError(
-                "اكتُشفت أكثر من خدمة اقتران على الشبكة. حفاظاً على أمان رمز Android، "
-                "لم يُرسل الرمز لأي جهاز. أغلق نافذة الإقران على الأجهزة الأخرى، "
-                "واترك نافذة الهاتف المطلوب مفتوحة، ثم أعد المحاولة."
-            )
+        pairing_endpoint = services["pairing"][0]
+        pairing_host = self._endpoint_host(pairing_endpoint)
+        if devices:
+            return devices
 
         last_errors = errors
-        self.pair(services["pairing"][0], code.strip())
+        self.pair(pairing_endpoint, code.strip())
         for attempt in range(retries):
             time.sleep(retry_interval)
             # Avoid spawning an extra ADB process on every short retry. If the
@@ -355,6 +409,7 @@ class Engine:
             _services, devices, errors = self.wifi_discover(
                 diagnose_empty=(attempt == retries - 1),
                 diagnose_failure=(attempt == retries - 1),
+                expected_host=pairing_host,
             )
             if devices:
                 return devices

@@ -242,6 +242,35 @@ def test_wifi_discover_does_not_retry_non_transient_connection_error(tmp_path, m
     assert errors == ["error: device unauthorized"]
 
 
+def test_wifi_discover_does_not_connect_to_other_phone_when_pairing_host_differs(tmp_path):
+    adb = fake_tool(tmp_path, "adb")
+    seen = []
+
+    def runner(args, **kwargs):
+        command = args[1:]
+        seen.append(command)
+        if command == ["mdns", "services"]:
+            return Result(
+                "List of discovered mdns services\n"
+                "phone-a _adb-tls-pairing._tcp. 192.168.43.2:36127\n"
+                "phone-b _adb-tls-connect._tcp. 192.168.43.1:42736\n"
+            )
+        if command == ["devices", "-l"]:
+            return Result(
+                "List of devices attached\n"
+                "192.168.43.1:42736 device model:OtherPhone\n"
+            )
+        return Result()
+
+    services, devices, errors = Engine(adb_path=adb, runner=runner).wifi_discover()
+
+    assert services["pairing"] == ["192.168.43.2:36127"]
+    assert services["connect"] == ["192.168.43.1:42736"]
+    assert devices == []
+    assert any("عنواني IP مختلفين" in error for error in errors)
+    assert not any(command and command[0] == "connect" for command in seen)
+
+
 def test_wifi_discover_does_not_connect_to_multiple_paired_phones_automatically(tmp_path):
     adb = fake_tool(tmp_path, "adb")
     seen = []
@@ -337,6 +366,63 @@ def test_wifi_pair_and_connect_uses_advertised_dynamic_ports(tmp_path, monkeypat
     assert ["connect", "192.168.43.1:42736"] in seen
 
 
+def test_wifi_pair_and_connect_pins_retries_to_the_pairing_phone(tmp_path, monkeypatch):
+    adb = fake_tool(tmp_path, "adb")
+    seen = []
+    mdns_calls = 0
+
+    def runner(args, **kwargs):
+        nonlocal mdns_calls
+        command = args[1:]
+        seen.append(command)
+        if command == ["mdns", "services"]:
+            mdns_calls += 1
+            if mdns_calls == 1:
+                return Result(
+                    "List of discovered mdns services\n"
+                    "phone-a _adb-tls-pairing._tcp. 192.168.43.2:36127\n"
+                    "phone-b _adb-tls-connect._tcp. 192.168.43.1:42736\n"
+                )
+            if mdns_calls == 2:
+                return Result(
+                    "List of discovered mdns services\n"
+                    "phone-b _adb-tls-connect._tcp. 192.168.43.1:42736\n"
+                )
+            return Result(
+                "List of discovered mdns services\n"
+                "phone-a _adb-tls-connect._tcp. 192.168.43.2:43821\n"
+                "phone-b _adb-tls-connect._tcp. 192.168.43.1:42736\n"
+            )
+        if command and command[0] == "pair":
+            return Result("Successfully paired")
+        if command == ["connect", "192.168.43.2:43821"]:
+            return Result("connected")
+        if command == ["connect", "192.168.43.1:42736"]:
+            return Result("connected")
+        if command == ["devices", "-l"]:
+            if mdns_calls >= 3:
+                return Result(
+                    "List of devices attached\n"
+                    "192.168.43.1:42736 device model:OtherPhone\n"
+                    "192.168.43.2:43821 device model:TargetPhone\n"
+                )
+            return Result(
+                "List of devices attached\n"
+                "192.168.43.1:42736 device model:OtherPhone\n"
+            )
+        return Result()
+
+    monkeypatch.setattr("mirage_link.engine.time.sleep", lambda _seconds: None)
+    devices = Engine(adb_path=adb, runner=runner).wifi_pair_and_connect(
+        "123456", retries=2, retry_interval=0
+    )
+
+    assert [device.serial for device in devices] == ["192.168.43.2:43821"]
+    assert ["pair", "192.168.43.2:36127"] in seen
+    assert ["connect", "192.168.43.2:43821"] in seen
+    assert ["connect", "192.168.43.1:42736"] not in seen
+
+
 def test_wifi_pair_refuses_ambiguous_pairing_services_without_sending_code(tmp_path):
     adb = fake_tool(tmp_path, "adb")
     seen = []
@@ -349,6 +435,7 @@ def test_wifi_pair_refuses_ambiguous_pairing_services_without_sending_code(tmp_p
                 "List of discovered mdns services\n"
                 "adb-phone-a _adb-tls-pairing._tcp. 192.168.43.1:36127\n"
                 "adb-phone-b _adb-tls-pairing._tcp. 192.168.43.2:36227\n"
+                "adb-phone-c _adb-tls-connect._tcp. 192.168.43.3:42736\n"
             )
         if command == ["devices", "-l"]:
             return Result("List of devices attached\n")
@@ -359,6 +446,7 @@ def test_wifi_pair_refuses_ambiguous_pairing_services_without_sending_code(tmp_p
         engine.wifi_pair_and_connect("123456", retries=1, retry_interval=0)
 
     assert not any(command and command[0] == "pair" for command in seen)
+    assert not any(command and command[0] == "connect" for command in seen)
 
 
 def test_wifi_pair_requires_android_pairing_service(tmp_path):
