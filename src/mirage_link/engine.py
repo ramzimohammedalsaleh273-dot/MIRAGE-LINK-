@@ -121,13 +121,7 @@ class Engine:
 
     def pair(self, endpoint: str, code: str) -> str:
         self._validate_endpoint(endpoint)
-        normalized_code = (
-            self._normalize_localized_digits(code).strip()
-            if isinstance(code, str)
-            else ""
-        )
-        if not re.fullmatch(r"[0-9]{4,12}", normalized_code):
-            raise MirageError("رمز الاقتران يجب أن يكون من 4 إلى 12 رقماً كما يظهر على الهاتف.")
+        normalized_code = self._normalize_pairing_code(code)
         # ADB supports an interactive pairing prompt. Send the temporary code
         # through stdin instead of exposing it in the process command line.
         return self.command(
@@ -365,8 +359,7 @@ class Engine:
         self, code: str, retries: int = 16, retry_interval: float = 0.5
     ) -> list[Device]:
         """Pair once using Android's temporary code, then discover its dynamic connect port."""
-        if not isinstance(code, str) or not code.strip():
-            raise MirageError("أدخل رمز الاقتران الظاهر على الهاتف.")
+        normalized_code = self._normalize_pairing_code(code)
         if not isinstance(retries, int) or not 1 <= retries <= 60:
             raise MirageError("عدد محاولات الاتصال يجب أن يكون بين 1 و60.")
         if not isinstance(retry_interval, (int, float)) or not 0 <= retry_interval <= 5:
@@ -400,7 +393,7 @@ class Engine:
             return devices
 
         last_errors = errors
-        self.pair(pairing_endpoint, code.strip())
+        self.pair(pairing_endpoint, normalized_code)
         for attempt in range(retries):
             time.sleep(retry_interval)
             # Avoid spawning an extra ADB process on every short retry. If the
@@ -442,6 +435,14 @@ class Engine:
         # the endpoint validator and pairing-code format check remain strict.
         bidi_controls = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
         return value.translate(str.maketrans("", "", bidi_controls)).strip().translate(digit_translation)
+
+    @staticmethod
+    def _normalize_pairing_code(code: str) -> str:
+        """Normalize localized digits and reject invalid codes before network activity."""
+        normalized = Engine._normalize_localized_digits(code) if isinstance(code, str) else ""
+        if not re.fullmatch(r"[0-9]{4,12}", normalized):
+            raise MirageError("رمز الاقتران يجب أن يكون من 4 إلى 12 رقماً كما يظهر على الهاتف.")
+        return normalized
 
     @staticmethod
     def _validate_endpoint(endpoint: str) -> None:
