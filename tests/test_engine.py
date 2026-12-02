@@ -925,3 +925,19 @@ def test_wifi_manual_connect_requires_selected_endpoint_to_be_ready(tmp_path):
     engine = Engine(adb_path=adb, runner=runner)
     with pytest.raises(MirageError, match="لم يظهر كجهاز جاهز"):
         engine.wifi_connect_manual("192.168.43.1:42736")
+
+@pytest.mark.parametrize("code", ["12a456", "123", "1234567890123", "１２３４５６"])
+def test_wifi_pair_and_connect_rejects_invalid_code_before_network_commands(tmp_path, code):
+    adb = fake_tool(tmp_path, "adb")
+    seen = []
+
+    def runner(args, **kwargs):
+        seen.append(args[1:])
+        return Result("unexpected command")
+
+    engine = Engine(adb_path=adb, runner=runner)
+    with pytest.raises(MirageError, match="رمز الاقتران"):
+        engine.wifi_pair_and_connect(code, retries=1, retry_interval=0)
+
+    assert seen == []
+
