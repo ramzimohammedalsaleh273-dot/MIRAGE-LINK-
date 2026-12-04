@@ -249,6 +249,7 @@ class Engine:
         pairing_services = services["pairing"]
         ambiguous_pairing = expected_host is None and len(pairing_services) > 1
         target_host = expected_host
+        target_connect_endpoint: str | None = None
         if target_host is None and len(pairing_services) == 1:
             target_host = self._endpoint_host(pairing_services[0])
 
@@ -267,8 +268,9 @@ class Engine:
                 if self._endpoint_host(endpoint) == target_host
             ]
             if len(matching_connect) == 1:
+                target_connect_endpoint = matching_connect[0]
                 try:
-                    self._connect_discovered_endpoint(matching_connect[0])
+                    self._connect_discovered_endpoint(target_connect_endpoint)
                 except MirageError as exc:
                     errors.append(str(exc))
             elif len(matching_connect) > 1:
@@ -302,9 +304,20 @@ class Engine:
         if ambiguous_pairing:
             devices = []
         elif target_host is not None:
+            # ADB may expose a paired Wi-Fi device under its mDNS TLS serial
+            # instead of IP:port. When exactly one connect service was selected
+            # for the pairing host, that service is the safe correlation key.
             devices = [
                 device for device in devices
                 if self._endpoint_host(device.serial) == target_host
+                or (
+                    target_connect_endpoint is not None
+                    and re.fullmatch(
+                        r"adb-[^\\s]+-[^\\s]+\\._adb-tls-connect\\._tcp",
+                        device.serial,
+                        re.IGNORECASE,
+                    )
+                )
             ]
         return services, devices, errors
 
