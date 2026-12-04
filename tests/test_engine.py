@@ -941,3 +941,40 @@ def test_wifi_pair_and_connect_rejects_invalid_code_before_network_commands(tmp_
 
     assert seen == []
 
+
+
+def test_wifi_discover_keeps_selected_phone_when_adb_uses_mdns_serial(tmp_path):
+    adb = fake_tool(tmp_path, "adb")
+    seen = []
+
+    def runner(args, **kwargs):
+        command = args[1:]
+        seen.append(command)
+        if command == ["mdns", "services"]:
+            return Result(
+                "List of discovered mdns services\\n"
+                "adb-phone _adb-tls-pairing._tcp. 192.168.43.1:36127\\n"
+                "adb-phone _adb-tls-connect._tcp. 192.168.43.1:42736\\n"
+            )
+        if command == ["connect", "192.168.43.1:42736"]:
+            return Result("connected to 192.168.43.1:42736")
+        if command == ["devices", "-l"]:
+            return Result(
+                "List of devices attached\\n"
+                "adb-CP36T1043200729-QXjCrW._adb-tls-connect._tcp "
+                "device product:test model:Phone\\n"
+                "USB123 device usb:1 product:test model:Phone\\n"
+            )
+        return Result()
+
+    services, devices, errors = Engine(adb_path=adb, runner=runner).wifi_discover(
+        expected_host="192.168.43.1"
+    )
+
+    assert services["pairing"] == ["192.168.43.1:36127"]
+    assert services["connect"] == ["192.168.43.1:42736"]
+    assert [device.serial for device in devices] == [
+        "adb-CP36T1043200729-QXjCrW._adb-tls-connect._tcp"
+    ]
+    assert ["connect", "192.168.43.1:42736"] in seen
+    assert errors == []
