@@ -313,7 +313,7 @@ class Engine:
                 or (
                     target_connect_endpoint is not None
                     and re.fullmatch(
-                        r"adb-[^\\s]+-[^\\s]+\\._adb-tls-connect\\._tcp",
+                        r"adb-[^\s]+-[^\s]+\._adb-tls-connect\._tcp",
                         device.serial,
                         re.IGNORECASE,
                     )
